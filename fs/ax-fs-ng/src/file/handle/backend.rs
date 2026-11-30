@@ -48,7 +48,11 @@ impl FileBackend {
         match self {
             Self::Cached(cached) => cached.read_at(dst, offset),
             Self::Direct(loc) => {
-                let packet = loc.flags().contains(NodeFlags::PACKET);
+                // Stream devices define the boundary of one read themselves:
+                // a second call can consume a distinct control record (PTY).
+                let read_once = loc
+                    .flags()
+                    .intersects(NodeFlags::PACKET | NodeFlags::STREAM);
                 let mut total = 0;
                 while !dst.is_full() {
                     let read = match dst
@@ -74,7 +78,7 @@ impl FileBackend {
                         break;
                     }
                     total += read;
-                    if packet {
+                    if read_once {
                         break;
                     }
                 }
