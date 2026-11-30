@@ -13,7 +13,7 @@ fat = ["dep:fatfs", "dep:chrono", "ax-block/cache"]
 ext4 = ["dep:rsext4", "ax-block/cache", "ax-block/write-zeroes"]
 vfs = ["ax-sync/sleep", "ax-block/reclaim"]
 lockdep = ["axfs-ng-vfs/lockdep"]
-squashfs = ["dep:xz4rust", "vfs"]
+squashfs = ["dep:lzokay", "dep:xz4rust", "vfs"]
 
 [dependencies]
 ax-block.workspace = true
@@ -31,6 +31,7 @@ irq-framework = { workspace = true }
 log = { workspace = true }
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 lru = "0.16"
+lzokay = { version = "2.0.1", default-features = false, features = ["decompress"], optional = true }
 rdif-block = { workspace = true }
 scope-local = { workspace = true }
 slab = { version = "0.4", default-features = false }

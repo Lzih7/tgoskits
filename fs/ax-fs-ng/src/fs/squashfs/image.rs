@@ -40,6 +40,7 @@ struct XattrTable {
 
 enum Compression {
     Zlib,
+    Lzo,
     Xz,
 }
 
@@ -121,6 +122,7 @@ impl Image {
         }
         let compression = match le16(&sb, 20) {
             1 => Compression::Zlib,
+            3 => Compression::Lzo,
             4 => Compression::Xz,
             _ => return Err(VfsError::OperationNotSupported),
         };
@@ -208,6 +210,13 @@ impl Image {
             Compression::Zlib => {
                 miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&input, max)
                     .map_err(|_| CORRUPT)?
+            }
+            Compression::Lzo => {
+                let mut output = vec![0; max];
+                let len =
+                    lzokay::decompress::decompress(&input, &mut output).map_err(|_| CORRUPT)?;
+                output.truncate(len);
+                output
             }
             Compression::Xz => {
                 // All Linux SquashFS XZ dictionaries are bounded by the image's

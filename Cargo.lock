@@ -1048,6 +1048,7 @@ dependencies = [
  "irq-framework",
  "log",
  "lru 0.16.4",
+ "lzokay",
  "miniz_oxide 0.9.1",
  "rdif-block",
  "rsext4",
@@ -5201,6 +5202,15 @@ dependencies = [
  "cc",
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "lzokay"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "953d350dc065718bb00b61ea2118274ffe2fdf6488f32f720422bcd1c9d6025f"
+dependencies = [
+ "zerocopy",
 ]
 
 [[package]]

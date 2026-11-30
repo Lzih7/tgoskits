@@ -58,7 +58,7 @@ static int verify(const char *mountpoint)
     return errno == EROFS ? 0 : 9;
 }
 
-int main(void)
+static int check_image(const unsigned char *image, size_t size)
 {
     const char *loop = "/dev/loop15";
     char backing_path[] = "/tmp/squashfs-image-XXXXXX";
@@ -70,7 +70,7 @@ int main(void)
     if (backing < 0)
         goto out;
     unlink(backing_path);
-    if (write(backing, image, sizeof(image)) != sizeof(image) || !mkdtemp(mountpoint))
+    if (write(backing, image, size) != (ssize_t)size || !mkdtemp(mountpoint))
         goto out;
     loopfd = open(loop, O_RDWR | O_CLOEXEC);
     if (loopfd < 0 || ioctl(loopfd, LOOP_SET_FD, backing) != 0)
@@ -93,6 +93,14 @@ out:
         fprintf(stderr, "FAIL: SquashFS loop verification step %d, errno=%d\n", result, errno);
         return 1;
     }
-    puts("PASS: SquashFS loop reads metadata, links, xattrs, and fragments");
+    return 0;
+}
+
+int main(void)
+{
+    if (check_image(xz_image, sizeof(xz_image)) != 0 ||
+        check_image(lzo_image, sizeof(lzo_image)) != 0)
+        return 1;
+    puts("PASS: SquashFS loop reads XZ and LZO data, metadata, links, xattrs, and fragments");
     return 0;
 }
