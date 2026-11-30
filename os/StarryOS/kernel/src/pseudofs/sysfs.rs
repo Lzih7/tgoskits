@@ -33,6 +33,7 @@ use alloc::{
     vec::Vec,
 };
 
+use ax_lazyinit::LazyLock;
 use axfs_ng_vfs::{Filesystem, NodeType, VfsError, VfsResult};
 use rdif_gpu::{BusIdentity, GpuIdentity};
 
@@ -69,10 +70,13 @@ fn framebuffer_present() -> bool {
     ax_display::has_display()
 }
 
-/// Build the sysfs filesystem.
-pub fn new_sysfs() -> Filesystem {
-    // 0x62656572 = sysfs magic.
-    SimpleFs::new_with("sysfs".into(), 0x62656572, builder)
+// The boot and userspace mounts expose the same live device tree.
+static SYSFS: LazyLock<Filesystem> =
+    LazyLock::new(|| SimpleFs::new_with("sysfs".into(), 0x62656572, builder));
+
+/// Retains the system device tree for an additional mount.
+pub fn sysfs_filesystem() -> Filesystem {
+    SYSFS.clone()
 }
 
 fn builder(fs: Arc<SimpleFs>) -> DirMaker {

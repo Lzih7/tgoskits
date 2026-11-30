@@ -704,7 +704,14 @@ pub fn sys_mount(
             }
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
         }
-        "sysfs" | "devtmpfs" | "tmpfs" => {
+        "sysfs" => {
+            let fs = crate::pseudofs::sysfs_filesystem();
+            let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
+            let mp = target.mount_with_source(&fs, mount_source(&source))?;
+            mp.set_readonly(flags & MS_RDONLY != 0);
+            mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
+        }
+        "devtmpfs" | "tmpfs" => {
             let fs = MemoryFs::new();
             let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
             if flags & MS_RDONLY != 0 {

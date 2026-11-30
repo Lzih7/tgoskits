@@ -25,6 +25,7 @@ use axfs_ng_vfs::{
 pub use ax_fs_ng::MemoryFs;
 
 pub use self::{device::*, dir::*, file::*, fs::*};
+pub(crate) use self::sysfs::sysfs_filesystem;
 use crate::StarryResult;
 
 /// A callback that builds a `Arc<dyn DirNodeOps>` for a given
@@ -111,7 +112,7 @@ pub fn mount_all() -> StarryResult<()> {
         proc::new_procfs(crate::task::ROOT_PID_NS.clone()),
     )?;
 
-    mount_at(&fs, "/sys", sysfs::new_sysfs())?;
+    mount_at(&fs, "/sys", sysfs_filesystem())?;
     if usbfs::has_manager() {
         mount_at(&fs, "/sys/bus/usb", usbfs::new_bus_usb_sysfs())?;
     }
