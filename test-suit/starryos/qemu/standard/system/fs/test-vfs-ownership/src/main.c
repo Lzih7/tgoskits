@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static int switch_user(uid_t uid, gid_t gid) {
@@ -61,6 +63,45 @@ static int check_owner_fd(int fd, uid_t expected_uid, gid_t expected_gid) {
     return 0;
 }
 
+#define FSCONFIG_SET_STRING 1
+#define FSCONFIG_CMD_CREATE 6
+
+static void check_tmpfs_root(const char *mountpoint) {
+    struct stat st = {0};
+    const char *options = "mode=0700,uid=120,gid=127,size=1M,nr_inodes=256";
+    int result = mount("tmpfs", mountpoint, "tmpfs", MS_NOSUID | MS_NODEV, options);
+    CHECK_RET(result, 0, "mount tmpfs with a per-user root directory");
+    if (result == 0) {
+        CHECK_RET(stat(mountpoint, &st), 0, "stat the mounted tmpfs root");
+        CHECK(st.st_uid == 120 && st.st_gid == 127 && (st.st_mode & 07777) == 0700,
+              "mount(2) applies tmpfs root mode, uid, and gid");
+        CHECK_RET(umount(mountpoint), 0, "unmount the per-user tmpfs");
+    }
+
+    int fsfd = syscall(SYS_fsopen, "tmpfs", 0);
+    CHECK(fsfd >= 0, "open a tmpfs filesystem context");
+    if (fsfd < 0)
+        return;
+    CHECK_RET(syscall(SYS_fsconfig, fsfd, FSCONFIG_SET_STRING, "mode", "0700", 0), 0,
+              "configure the tmpfs root mode");
+    CHECK_RET(syscall(SYS_fsconfig, fsfd, FSCONFIG_SET_STRING, "uid", "120", 0), 0,
+              "configure the tmpfs root uid");
+    CHECK_RET(syscall(SYS_fsconfig, fsfd, FSCONFIG_SET_STRING, "gid", "127", 0), 0,
+              "configure the tmpfs root gid");
+    CHECK_RET(syscall(SYS_fsconfig, fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0), 0,
+              "create the configured tmpfs");
+    int mfd = syscall(SYS_fsmount, fsfd, 0, 0);
+    CHECK(mfd >= 0, "get the detached tmpfs mount");
+    if (mfd >= 0) {
+        memset(&st, 0, sizeof(st));
+        CHECK_RET(fstat(mfd, &st), 0, "stat the detached tmpfs root");
+        CHECK(st.st_uid == 120 && st.st_gid == 127 && (st.st_mode & 07777) == 0700,
+              "new mount API applies tmpfs root mode, uid, and gid");
+        close(mfd);
+    }
+    close(fsfd);
+}
+
 int main(void) {
     TEST_START("vfs-ownership");
 
@@ -76,6 +117,7 @@ int main(void) {
         perror("mkdtemp");
         return 1;
     }
+    check_tmpfs_root(dir_template);
     CHECK_RET(chmod(dir_template, 0777), 0,
               "make tmpfs ownership test directory writable");
 

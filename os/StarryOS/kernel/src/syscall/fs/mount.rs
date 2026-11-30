@@ -191,10 +191,57 @@ enum MountContextKind {
     DevPts,
 }
 
+struct TmpfsRootOptions {
+    mode: NodePermission,
+    uid: u32,
+    gid: u32,
+}
+
+impl TmpfsRootOptions {
+    fn new(uid: u32, gid: u32) -> Self {
+        Self {
+            mode: NodePermission::from_bits_truncate(0o1777),
+            uid,
+            gid,
+        }
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> StarryResult<bool> {
+        match key {
+            "mode" => {
+                let bits = u32::from_str_radix(value, 8).map_err(|_| StarryError::InvalidInput)?;
+                self.mode = NodePermission::from_bits_truncate((bits & 0o7777) as u16);
+            }
+            "uid" => self.uid = parse_tmpfs_id(value)?,
+            "gid" => self.gid = parse_tmpfs_id(value)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn initialize(&self, filesystem: &Filesystem) -> StarryResult {
+        filesystem.root_dir().update_metadata(MetadataUpdate {
+            mode: Some(self.mode),
+            owner: Some((self.uid, self.gid)),
+            ..Default::default()
+        })?;
+        Ok(())
+    }
+}
+
+fn parse_tmpfs_id(value: &str) -> StarryResult<u32> {
+    let id = value.parse::<u32>().map_err(|_| StarryError::InvalidInput)?;
+    if id == u32::MAX {
+        return Err(StarryError::InvalidInput);
+    }
+    Ok(id)
+}
+
 struct MountContextState {
     filesystem: Option<Filesystem>,
     source: Option<String>,
-    root_mode: NodePermission,
+    ramfs_root_mode: NodePermission,
+    tmpfs_root: TmpfsRootOptions,
     devpts_options: DevPtsOptions,
     tmpfs_size_limit: Option<u64>,
     unsupported_tmpfs_limits: bool,
@@ -208,13 +255,14 @@ struct MountContext {
 }
 
 impl MountContext {
-    fn new(kind: MountContextKind) -> Self {
+    fn new(kind: MountContextKind, uid: u32, gid: u32) -> Self {
         Self {
             kind,
             state: Mutex::new(MountContextState {
                 filesystem: None,
                 source: None,
-                root_mode: NodePermission::from_bits_truncate(0o755),
+                ramfs_root_mode: NodePermission::from_bits_truncate(0o755),
+                tmpfs_root: TmpfsRootOptions::new(uid, gid),
                 devpts_options: DevPtsOptions::mounted(),
                 tmpfs_size_limit: None,
                 unsupported_tmpfs_limits: false,
@@ -309,7 +357,8 @@ pub fn sys_fsopen(
         "devpts" => MountContextKind::DevPts,
         _ => return Err(StarryError::NoSuchDevice),
     };
-    MountContext::new(kind)
+    let cred = current.as_thread().cred();
+    MountContext::new(kind, cred.fsuid, cred.fsgid)
         .add_to_fd_table(flags & FSOPEN_CLOEXEC != 0)
         .map(|fd| fd as isize)
 }
@@ -345,8 +394,11 @@ pub fn sys_fsconfig(
                 (MountContextKind::Tmpfs, "nr_inodes") if !value.is_empty() => {
                     state.unsupported_tmpfs_limits = true;
                 }
-                (MountContextKind::Tmpfs | MountContextKind::Ramfs, "mode") => {
-                    state.root_mode = parse_devpts_mode(&value)?;
+                (MountContextKind::Tmpfs, "mode" | "uid" | "gid") => {
+                    state.tmpfs_root.set_option(&key, &value)?;
+                }
+                (MountContextKind::Ramfs, "mode") => {
+                    state.ramfs_root_mode = parse_devpts_mode(&value)?;
                 }
                 (MountContextKind::DevPts, "mode") => {
                     state.devpts_options.slave_mode = parse_devpts_mode(&value)?;
@@ -390,9 +442,11 @@ pub fn sys_fsconfig(
                 return Err(StarryError::OperationNotSupported);
             }
             state.filesystem = Some(match context.kind {
-                MountContextKind::Tmpfs => state
-                    .tmpfs_size_limit
-                    .map_or_else(MemoryFs::new, MemoryFs::new_with_size_limit),
+                MountContextKind::Tmpfs => {
+                    let fs = state.tmpfs_size_limit.map_or_else(MemoryFs::new, MemoryFs::new_with_size_limit);
+                    state.tmpfs_root.initialize(&fs)?;
+                    fs
+                }
                 MountContextKind::Ramfs => MemoryFs::new_ramfs(),
                 MountContextKind::DevPts => new_devptsfs(state.devpts_options),
             });
@@ -440,9 +494,9 @@ pub fn sys_fsmount(
     let mountpoint =
         Mountpoint::new_root_with_source(&filesystem, state.source.as_deref().unwrap_or("none"));
     let root = mountpoint.root_location();
-    if context.kind != MountContextKind::DevPts {
+    if context.kind == MountContextKind::Ramfs {
         root.update_metadata(MetadataUpdate {
-            mode: Some(state.root_mode),
+            mode: Some(state.ramfs_root_mode),
             ..Default::default()
         })?;
     }
@@ -706,6 +760,18 @@ pub fn sys_mount(
         }
         "sysfs" | "devtmpfs" | "tmpfs" => {
             let fs = MemoryFs::new();
+            if fs_type == "tmpfs" {
+                let cred = current.as_thread().cred();
+                let mut options = TmpfsRootOptions::new(cred.fsuid, cred.fsgid);
+                if !data.is_null() {
+                    for option in vm_load_string(current, data.cast())?.split(',') {
+                        if let Some((key, value)) = option.split_once('=') {
+                            options.set_option(key, value)?;
+                        }
+                    }
+                }
+                options.initialize(&fs)?;
+            }
             let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
             if flags & MS_RDONLY != 0 {
                 fs.set_readonly(true);
