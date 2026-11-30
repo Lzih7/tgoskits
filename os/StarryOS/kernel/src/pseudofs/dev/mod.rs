@@ -1,6 +1,7 @@
 //! Special devices
 
 mod axivc;
+mod block;
 pub(crate) mod card0;
 #[cfg(feature = "rknpu")]
 pub(crate) mod card1;
@@ -71,6 +72,8 @@ pub use log::bind_dev_log;
 use rand::{Rng, SeedableRng, rngs::ChaCha20Rng};
 
 use crate::pseudofs::{Device, DeviceOps, DirMaker, DirMapping, SimpleDir, SimpleFile, SimpleFs};
+
+pub(crate) use self::block::PhysicalBlock;
 
 const RANDOM_SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -160,31 +163,6 @@ impl DeviceOps for Null {
 /// read/write return `EIO` rather than silently succeeding, so the node never
 /// masquerades as a working disk for `dd`/`blkid`/`fsck`.
 struct RootBlk;
-
-/// Mountable physical block device. Raw device I/O is not implemented here.
-pub(crate) struct PhysicalBlock(pub ax_fs_ng::root::BlockDeviceNode);
-
-impl DeviceOps for PhysicalBlock {
-    fn len(&self) -> VfsResult<u64> {
-        Ok(self.0.region.num_blocks() * self.0.handle.device_info().logical_block_size as u64)
-    }
-
-    fn read_at(&self, _buf: &mut [u8], _offset: u64) -> VfsResult<usize> {
-        Err(VfsError::Io)
-    }
-
-    fn write_at(&self, _buf: &[u8], _offset: u64) -> VfsResult<usize> {
-        Err(VfsError::Io)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn flags(&self) -> NodeFlags {
-        NodeFlags::NON_CACHEABLE
-    }
-}
 
 impl DeviceOps for RootBlk {
     fn read_at(&self, _buf: &mut [u8], _offset: u64) -> VfsResult<usize> {
