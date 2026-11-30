@@ -130,7 +130,18 @@ impl Device {
         device_id: DeviceId,
         ops: Arc<dyn DeviceOps>,
     ) -> Arc<Self> {
-        let node = SimpleFsNode::new(fs, node_type, NodePermission::default());
+        Self::new_with_permissions(fs, node_type, device_id, NodePermission::default(), ops)
+    }
+
+    /// Creates a device with an explicit mode before publishing its node.
+    pub(crate) fn new_with_permissions(
+        fs: Arc<SimpleFs>,
+        node_type: NodeType,
+        device_id: DeviceId,
+        mode: NodePermission,
+        ops: Arc<dyn DeviceOps>,
+    ) -> Arc<Self> {
+        let node = SimpleFsNode::new(fs, node_type, mode);
         node.metadata.lock_irqsave().rdev = device_id;
         Arc::new(Self { node, ops })
     }

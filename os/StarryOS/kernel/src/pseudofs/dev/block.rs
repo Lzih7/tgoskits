@@ -50,8 +50,8 @@ impl DeviceOps for PhysicalBlock {
         Ok(0)
     }
 
-    fn read_at(&self, _buf: &mut [u8], _offset: u64) -> VfsResult<usize> {
-        Err(VfsError::Io)
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> VfsResult<usize> {
+        self.0.read_at(offset, buf)
     }
 
     fn write_at(&self, _buf: &[u8], _offset: u64) -> VfsResult<usize> {
@@ -63,6 +63,6 @@ impl DeviceOps for PhysicalBlock {
     }
 
     fn flags(&self) -> NodeFlags {
-        NodeFlags::NON_CACHEABLE
+        NodeFlags::NON_CACHEABLE | NodeFlags::BLOCKING
     }
 }

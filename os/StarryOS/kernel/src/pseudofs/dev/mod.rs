@@ -61,7 +61,7 @@ use core::{
 
 #[cfg(feature = "sg2002")]
 use ax_lazyinit::OnceLock;
-use axfs_ng_vfs::{DeviceId, Filesystem, NodeFlags, NodeType, VfsError, VfsResult};
+use axfs_ng_vfs::{DeviceId, Filesystem, NodeFlags, NodePermission, NodeType, VfsError, VfsResult};
 
 use crate::sync::Mutex;
 
@@ -512,10 +512,11 @@ fn builder(fs: Arc<SimpleFs>, root_mount_device: u64) -> DirMaker {
         let device = node.device;
         root.add(
             name,
-            Device::new(
+            Device::new_with_permissions(
                 fs.clone(),
                 NodeType::BlockDevice,
                 device,
+                NodePermission::from_bits_truncate(0o600),
                 Arc::new(PhysicalBlock(node)),
             ),
         );
