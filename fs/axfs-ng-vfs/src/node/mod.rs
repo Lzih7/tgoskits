@@ -88,6 +88,11 @@ pub trait NodeOps: Send + Sync + 'static {
     /// Casts the node to a `&dyn core::any::Any`.
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
 
+    /// The file node that implements I/O for a filesystem-owned device inode.
+    fn device_backend(&self) -> Option<&FileNode> {
+        None
+    }
+
     /// Returns the flags of the node.
     fn flags(&self) -> NodeFlags {
         NodeFlags::empty()

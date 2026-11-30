@@ -170,7 +170,7 @@ impl<R: TtyRead, W: TtyWrite> Tty<R, W> {
 }
 
 pub(crate) fn bind_pty_at_location(location: Location) -> Option<StarryResult<usize>> {
-    let device = location.entry().downcast::<Device>().ok()?;
+    let device = Device::from_entry(location.entry()).ok()?;
     let pty = device.inner().as_any().downcast_ref::<PtyDriver>()?;
     Some(pty.bind_current_to_at(location).map(|()| 0))
 }
@@ -181,7 +181,7 @@ pub(crate) fn set_controlling_terminal_on_open(
     current: &crate::task::UserTaskRef,
     location: &Location,
 ) {
-    let Ok(device) = location.entry().downcast::<Device>() else {
+    let Ok(device) = Device::from_entry(location.entry()) else {
         return;
     };
     if location

@@ -378,6 +378,11 @@ impl DirNode {
         }
     }
 
+    /// Retires a name after a filesystem backend removes an entry outside a VFS syscall.
+    pub fn backend_removed_entry(&self, name: &str) {
+        Self::forget_removed_entry(self.remove_cache_after_mutation(name));
+    }
+
     /// Looks up a directory entry by name.
     pub fn lookup(&self, name: &str) -> VfsResult<DirEntry> {
         verify_entry_name(name)?;

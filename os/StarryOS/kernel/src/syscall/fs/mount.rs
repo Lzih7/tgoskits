@@ -704,7 +704,14 @@ pub fn sys_mount(
             }
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
         }
-        "sysfs" | "devtmpfs" | "tmpfs" => {
+        "devtmpfs" => {
+            let fs = crate::pseudofs::dev::devtmpfs();
+            let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
+            let mp = target.mount_with_source(&fs, mount_source(&source))?;
+            mp.set_readonly(flags & MS_RDONLY != 0);
+            mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
+        }
+        "sysfs" | "tmpfs" => {
             let fs = MemoryFs::new();
             let target = ax_fs_ng::vfs::current_fs_context().lock().resolve(target)?;
             if flags & MS_RDONLY != 0 {
@@ -825,7 +832,7 @@ fn mount_ext4(source: &str, target: &str, flags: i32) -> StarryResult<()> {
     if source_location.metadata()?.node_type != NodeType::BlockDevice {
         return Err(Errno::ENOTBLK.into());
     }
-    let device = source_location.entry().downcast::<Device>()?;
+    let device = Device::from_entry(source_location.entry())?;
     let readonly = flags & MS_RDONLY != 0;
     if let Some(physical) = device
         .inner()

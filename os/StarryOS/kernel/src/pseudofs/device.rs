@@ -4,7 +4,7 @@ use core::any::Any;
 use ax_fs_ng::vfs::CachedFile;
 use ax_memory_addr::{PhysAddr, PhysAddrRange};
 use axfs_ng_vfs::{
-    DeviceId, FileNodeOps, FilesystemOps, Metadata, MetadataUpdate, NodeFlags, NodeOps,
+    DeviceId, DirEntry, FileNodeOps, FilesystemOps, Metadata, MetadataUpdate, NodeFlags, NodeOps,
     NodePermission, NodeType, VfsError, VfsResult,
 };
 use axpoll::{IoEvents, Pollable};
@@ -123,6 +123,11 @@ pub struct Device {
 }
 
 impl Device {
+    pub(crate) fn from_entry(entry: &DirEntry) -> VfsResult<Arc<Self>> {
+        let file = entry.as_file()?;
+        file.device_backend().unwrap_or(file).downcast()
+    }
+
     /// Creates a new device.
     pub fn new(
         fs: Arc<SimpleFs>,

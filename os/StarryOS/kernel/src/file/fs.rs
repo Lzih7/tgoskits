@@ -218,7 +218,7 @@ impl File {
 impl Drop for File {
     fn drop(&mut self) {
         if self.open_flags & linux_raw_sys::general::O_PATH == 0
-            && let Ok(device) = self.inner.location().entry().downcast::<Device>()
+            && let Ok(device) = Device::from_entry(self.inner.location().entry())
         {
             device.inner().close(self.open_flags & O_EXCL != 0);
         }
@@ -313,7 +313,7 @@ impl FileLike for File {
                 Ok(0)
             }
             _ => {
-                if let Ok(device) = loc.entry().downcast::<Device>() {
+                if let Ok(device) = Device::from_entry(loc.entry()) {
                     Ok(device.ioctl_for_task(current, cmd, arg)?)
                 } else {
                     Ok(loc.ioctl(cmd, arg)?)

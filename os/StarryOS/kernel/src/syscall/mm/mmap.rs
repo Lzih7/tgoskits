@@ -582,9 +582,7 @@ pub fn sys_mmap(
                                 MappingOperation::new_file(start, cache, flags, offset, true)?
                             }
                             FileBackend::Direct(loc) => {
-                                let device = loc
-                                    .entry()
-                                    .downcast::<Device>()
+                                let device = Device::from_entry(loc.entry())
                                     .map_err(|_| crate::StarryError::NoSuchDevice)?;
                                 match device.mmap(offset as u64, length as u64) {
                                     DeviceMmap::None => {

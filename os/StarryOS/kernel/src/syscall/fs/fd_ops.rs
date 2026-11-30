@@ -103,7 +103,7 @@ fn add_to_fd(
                 return Ok(fd);
             }
             // /dev/xx handling
-            if let Ok(device) = file.location().entry().downcast::<Device>() {
+            if let Ok(device) = Device::from_entry(file.location().entry()) {
                 let inner = device.inner().as_any();
                 #[cfg(feature = "uvc")]
                 if crate::pseudofs::dev::video::is_video_device(inner) {
@@ -173,7 +173,7 @@ fn add_to_fd(
                 }
             }
             // Pair one final device open with the last close of the shared file.
-            if let Ok(device) = file.location().entry().downcast::<Device>() {
+            if let Ok(device) = Device::from_entry(file.location().entry()) {
                 device.inner().open(flags & O_EXCL != 0)?;
                 if flags & O_NOCTTY == 0 && flags & O_ACCMODE != O_WRONLY {
                     controlling_terminal = Some(file.location().clone());

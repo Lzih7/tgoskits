@@ -1652,6 +1652,8 @@ pub(super) fn usbfs_refresh_task(manager: Arc<UsbFsManager>) {
             match manager.service_refresh_batch() {
                 RefreshBatchOutcome::Idle => {
                     retry_backoff.reset();
+                    #[cfg(feature = "uvc")]
+                    crate::pseudofs::dev::sync_uvc_device_nodes();
                     break;
                 }
                 RefreshBatchOutcome::More => {

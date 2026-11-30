@@ -52,7 +52,7 @@ mod video_allocator;
 #[cfg(feature = "uvc")]
 mod video_dir;
 
-use alloc::{format, string::ToString, sync::Arc};
+use alloc::{format, string::ToString, sync::Arc, vec::Vec};
 use core::{
     any::Any,
     sync::atomic::{AtomicU64, Ordering},
@@ -60,7 +60,8 @@ use core::{
 
 #[cfg(feature = "sg2002")]
 use ax_lazyinit::OnceLock;
-use axfs_ng_vfs::{DeviceId, Filesystem, NodeFlags, NodeType, VfsError, VfsResult};
+use ax_lazyinit::LazyInit;
+use axfs_ng_vfs::{DeviceId, DirEntry, DirectoryCursor, Filesystem, NodeFlags, NodeType, VfsError, VfsResult};
 
 use crate::sync::Mutex;
 
@@ -70,7 +71,7 @@ pub static ION_DEVICE: OnceLock<Arc<ion::IonDevice>> = OnceLock::new();
 pub use log::bind_dev_log;
 use rand::{Rng, SeedableRng, rngs::ChaCha20Rng};
 
-use crate::pseudofs::{Device, DeviceOps, DirMaker, DirMapping, SimpleDir, SimpleFile, SimpleFs};
+use crate::pseudofs::{Device, DeviceOps, DirMaker, DirMapping, MemoryFs, SimpleDir, SimpleFile, SimpleFs};
 
 const RANDOM_SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -113,10 +114,82 @@ pub(super) fn request_shared_disabled(
     ax_runtime::hal::irq::request_irq(irq, request).map(IrqRegistration::new)
 }
 
-pub(crate) fn new_devfs(root_mount_device: u64) -> Filesystem {
-    SimpleFs::new_with("devfs".into(), 0x01021994, move |fs| {
+struct DevNamespace {
+    fs: Filesystem,
+    #[cfg(feature = "uvc")]
+    memory: Arc<MemoryFs>,
+    #[cfg(feature = "uvc")]
+    cameras: video_dir::UvcVideoDir,
+}
+
+static DEVTMPFS: LazyInit<DevNamespace> = LazyInit::new();
+
+pub(crate) fn init_devfs(root_mount_device: u64) -> VfsResult<Filesystem> {
+    #[cfg(feature = "uvc")]
+    let mut cameras = None;
+    let seed = SimpleFs::new_with("devfs".into(), 0x01021994, |fs| {
+        #[cfg(feature = "uvc")]
+        {
+            cameras = Some(video_dir::UvcVideoDir::new(fs.clone()));
+        }
         builder(fs, root_mount_device)
-    })
+    });
+    let (filesystem, namespace) = MemoryFs::new_device_namespace();
+    let root = filesystem.root_dir();
+    install_device_entries(&namespace, &root, &seed.root_dir())?;
+    DEVTMPFS.init_once(DevNamespace {
+        fs: filesystem.clone(),
+        #[cfg(feature = "uvc")]
+        memory: namespace,
+        #[cfg(feature = "uvc")]
+        cameras: cameras.expect("devfs seed initializes the UVC device registry"),
+    });
+    #[cfg(feature = "uvc")]
+    sync_uvc_device_nodes();
+    Ok(filesystem)
+}
+
+pub(crate) fn devtmpfs() -> Filesystem {
+    DEVTMPFS.fs.clone()
+}
+
+#[cfg(feature = "uvc")]
+pub(crate) fn sync_uvc_device_nodes() {
+    if let Some(dev) = DEVTMPFS.get() {
+        dev.cameras.sync(&dev.memory, &dev.fs.root_dir());
+    }
+}
+
+fn install_device_entries(namespace: &MemoryFs, target: &DirEntry, source: &DirEntry) -> VfsResult<()> {
+    let source = source.as_dir()?;
+    let target_dir = target.as_dir()?;
+    let mut names = Vec::new();
+    source.read_dir(DirectoryCursor::START, &mut |name: &[u8], _, _, _| {
+        if name != b"." && name != b".." {
+            names.push(name.to_vec());
+        }
+        true
+    })?;
+    for name in names {
+        let name = core::str::from_utf8(&name).map_err(|_| VfsError::InvalidData)?;
+        let entry = source.lookup(name)?;
+        let meta = entry.metadata()?;
+        match meta.node_type {
+            NodeType::CharacterDevice | NodeType::BlockDevice => {
+                namespace.register_device(target, name, entry.as_file()?.clone())?;
+            }
+            NodeType::Symlink => {
+                target_dir.create_symlink(name, &entry.read_link()?, meta.mode, meta.uid, meta.gid)?;
+            }
+            kind => {
+                let child = target_dir.create(name, kind, meta.mode, meta.uid, meta.gid)?;
+                if kind == NodeType::Directory {
+                    install_device_entries(namespace, &child, &entry)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn init_drm_kapi() {
@@ -448,7 +521,6 @@ impl DeviceOps for CpuDmaLatency {
 
 fn builder(fs: Arc<SimpleFs>, root_mount_device: u64) -> DirMaker {
     let mut root = DirMapping::new();
-    let pts_instance = tty::PtsInstance::new(tty::DevPtsOptions::root());
 
     // Linux environments conventionally expose descriptor paths through
     // these links into procfs (proc_pid_fd(5)). Bash process substitution and
@@ -609,10 +681,7 @@ fn builder(fs: Arc<SimpleFs>, root_mount_device: u64) -> DirMaker {
     );
     root.add(
         "pts",
-        SimpleDir::new_maker(
-            fs.clone(),
-            Arc::new(tty::PtsDir::new(fs.clone(), pts_instance)),
-        ),
+        SimpleDir::new_maker(fs.clone(), Arc::new(DirMapping::new())),
     );
     #[cfg(feature = "dev-log")]
     root.add(
@@ -898,15 +967,7 @@ fn builder(fs: Arc<SimpleFs>, root_mount_device: u64) -> DirMaker {
             );
         }
     }
-    #[cfg(feature = "uvc")]
-    {
-        SimpleDir::new_maker(fs.clone(), Arc::new(video_dir::UvcDevRoot::new(root, fs)))
-    }
-
-    #[cfg(not(feature = "uvc"))]
-    {
-        SimpleDir::new_maker(fs, Arc::new(root))
-    }
+    SimpleDir::new_maker(fs, Arc::new(root))
 }
 
 fn descriptor_symlink(fs: Arc<SimpleFs>, target: &'static str) -> Arc<SimpleFile> {

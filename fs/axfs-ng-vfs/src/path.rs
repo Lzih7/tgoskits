@@ -8,7 +8,8 @@ pub const DOTDOT: &str = "..";
 
 pub const MAX_NAME_LEN: usize = 255;
 
-pub(crate) fn verify_entry_name(name: &str) -> VfsResult<()> {
+/// Validates a single name for a directory entry.
+pub fn verify_entry_name(name: &str) -> VfsResult<()> {
     let is_reserved = name == DOT || name == DOTDOT;
     if name.is_empty() || is_reserved || name.contains('/') || name.contains('\0') {
         return Err(VfsError::InvalidInput);

@@ -159,6 +159,82 @@ impl MemoryFs {
         Self::new_with_handle_and_limit(None)
     }
 
+    /// Creates a writable, tmpfs-backed device namespace.
+    pub fn new_device_namespace() -> (Filesystem, Arc<Self>) {
+        Self::new_named_with_handle("devtmpfs", TMPFS_MAGIC, None)
+    }
+
+    /// Installs a device inode with kernel-provided file operations.
+    ///
+    /// The directory must belong to this filesystem. Its inode owns metadata,
+    /// name operations and hard links while the supplied node handles device I/O.
+    pub fn register_device(
+        &self,
+        directory: &DirEntry,
+        name: &str,
+        backing: FileNode,
+    ) -> VfsResult<DirEntry> {
+        axfs_ng_vfs::path::verify_entry_name(name)?;
+        let parent = directory.downcast::<MemoryNode>()?;
+        if !core::ptr::eq(self, parent.fs.as_ref()) {
+            return Err(VfsError::CrossesDevices);
+        }
+        let metadata = backing.metadata()?;
+        if !matches!(
+            metadata.node_type,
+            NodeType::CharacterDevice | NodeType::BlockDevice
+        ) {
+            return Err(VfsError::InvalidInput);
+        }
+        let dir = parent.inode.as_dir()?;
+        {
+            let mut entries = dir.entries.lock_irqsave();
+            if entries.contains_key(name) {
+                return Err(VfsError::AlreadyExists);
+            }
+            let kind = metadata.node_type;
+            let inode = Inode::allocate(&parent.fs, metadata, NodeContent::Device(backing));
+            let cookie = dir.next_cookie.fetch_add(1, AtomicOrdering::Relaxed);
+            entries.insert(
+                name.into(),
+                InodeRef::new(parent.fs.clone(), inode.ino, kind, cookie),
+            );
+            parent.new_entry(name, kind, inode)
+        }
+    }
+
+    /// Removes the registered device if the directory still names that inode.
+    pub fn remove_registered_device(
+        &self,
+        directory: &DirEntry,
+        name: &str,
+        registered: &DirEntry,
+    ) -> VfsResult<()> {
+        axfs_ng_vfs::path::verify_entry_name(name)?;
+        let parent = directory.downcast::<MemoryNode>()?;
+        if !core::ptr::eq(self, parent.fs.as_ref()) {
+            return Err(VfsError::CrossesDevices);
+        }
+        let registered = registered.downcast::<MemoryNode>()?;
+        if !core::ptr::eq(self, registered.fs.as_ref()) || registered.device().is_none() {
+            return Err(VfsError::InvalidInput);
+        }
+        let dir = parent.inode.as_dir()?;
+        let removed = {
+            let mut entries = dir.entries.lock_irqsave();
+            if entries
+                .get(name)
+                .is_none_or(|entry| entry.ino != registered.inode.ino)
+            {
+                return Err(VfsError::NotFound);
+            }
+            entries.remove(name)
+        };
+        directory.as_dir()?.backend_removed_entry(name);
+        drop(removed);
+        Ok(())
+    }
+
     fn new_with_handle_and_limit(size_limit: Option<u64>) -> (Filesystem, Arc<Self>) {
         Self::new_named_with_handle("tmpfs", TMPFS_MAGIC, size_limit)
     }
@@ -347,6 +423,7 @@ impl Default for DirContent {
 enum NodeContent {
     File(FileContent),
     Dir(DirContent),
+    Device(FileNode),
 }
 
 struct Inode {
@@ -372,12 +449,9 @@ impl Inode {
         gid: u32,
         dir_entries_subclass: u32,
     ) -> Arc<Inode> {
-        let mut inodes = fs.inodes.lock_irqsave();
-        let entry = inodes.vacant_entry();
-        let ino = entry.key() as u64 + 1;
         let metadata = Metadata {
             device: 0,
-            inode: ino,
+            inode: 0,
             nlink: 0,
             mode: permission,
             node_type,
@@ -397,16 +471,8 @@ impl Inode {
             NodeType::Directory => NodeContent::Dir(DirContent::default()),
             _ => NodeContent::File(FileContent::default()),
         };
-        let result = Arc::new(Self {
-            fs: Arc::downgrade(fs),
-            ino,
-            metadata: RawSpinLock::new(metadata),
-            content,
-            user_data: axfs_ng_vfs::RawSpinLock::new(TypeMap::new()),
-            xattrs: Mutex::new(BTreeMap::new()),
-        });
-        entry.insert(result.clone());
-        drop(inodes);
+        let result = Self::allocate(fs, metadata, content);
+        let ino = result.ino;
         if let NodeContent::Dir(dir) = &result.content {
             let mut entries = dir.entries.lock_irqsave_nested(dir_entries_subclass);
             entries.insert(
@@ -418,6 +484,24 @@ impl Inode {
                 InodeRef::new(fs.clone(), parent.unwrap_or(ino), NodeType::Directory, 2),
             );
         }
+        result
+    }
+
+    fn allocate(fs: &Arc<MemoryFs>, mut metadata: Metadata, content: NodeContent) -> Arc<Self> {
+        let mut inodes = fs.inodes.lock_irqsave();
+        let entry = inodes.vacant_entry();
+        let ino = entry.key() as u64 + 1;
+        metadata.inode = ino;
+        metadata.nlink = 0;
+        let result = Arc::new(Self {
+            fs: Arc::downgrade(fs),
+            ino,
+            metadata: RawSpinLock::new(metadata),
+            content,
+            user_data: axfs_ng_vfs::RawSpinLock::new(TypeMap::new()),
+            xattrs: Mutex::new(BTreeMap::new()),
+        });
+        entry.insert(result.clone());
         result
     }
 
@@ -535,6 +619,13 @@ impl MemoryNode {
         Arc::new(Self { fs, inode, this })
     }
 
+    fn device(&self) -> Option<&FileNode> {
+        match &self.inode.content {
+            NodeContent::Device(device) => Some(device),
+            _ => None,
+        }
+    }
+
     fn new_entry(&self, name: &str, node_type: NodeType, inode: Arc<Inode>) -> VfsResult<DirEntry> {
         let fs = self.fs.clone();
         let reference = Reference::new(
@@ -583,6 +674,7 @@ impl NodeOps for MemoryNode {
             NodeContent::Dir(dir) => {
                 metadata.size = dir.entries.lock_irqsave().len() as u64;
             }
+            NodeContent::Device(_) => {}
         }
         Ok(metadata)
     }
@@ -612,16 +704,29 @@ impl NodeOps for MemoryNode {
         self.fs.as_ref()
     }
 
-    fn sync(&self, _data_only: bool) -> VfsResult<()> {
-        Ok(())
+    fn len(&self) -> VfsResult<u64> {
+        match self.device() {
+            Some(device) => device.len(),
+            None => self.metadata().map(|meta| meta.size),
+        }
+    }
+
+    fn sync(&self, data_only: bool) -> VfsResult<()> {
+        self.device()
+            .map_or(Ok(()), |device| device.sync(data_only))
     }
 
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
         self
     }
 
+    fn device_backend(&self) -> Option<&FileNode> {
+        self.device()
+    }
+
     fn flags(&self) -> NodeFlags {
-        NodeFlags::ALWAYS_CACHE
+        self.device()
+            .map_or(NodeFlags::ALWAYS_CACHE, |device| device.flags())
     }
 
     fn xattr_ops(&self) -> Option<&dyn XattrOps> {
@@ -631,6 +736,9 @@ impl NodeOps for MemoryNode {
 
 impl FileNodeOps for MemoryNode {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> VfsResult<usize> {
+        if let Some(device) = self.device() {
+            return device.read_at(buf, offset);
+        }
         let file = self.inode.as_file()?;
         if let Some(symlink) = file.symlink.lock().as_ref() {
             assert_eq!(offset, 0);
@@ -641,15 +749,24 @@ impl FileNodeOps for MemoryNode {
         unreachable!("page cache should handle reading");
     }
 
-    fn write_at(&self, _buf: &[u8], _offset: u64) -> VfsResult<usize> {
+    fn write_at(&self, buf: &[u8], offset: u64) -> VfsResult<usize> {
+        if let Some(device) = self.device() {
+            return device.write_at(buf, offset);
+        }
         unreachable!("page cache should handle writing");
     }
 
-    fn append(&self, _buf: &[u8]) -> VfsResult<(usize, u64)> {
+    fn append(&self, buf: &[u8]) -> VfsResult<(usize, u64)> {
+        if let Some(device) = self.device() {
+            return device.append(buf);
+        }
         unreachable!("page cache should handle writing");
     }
 
     fn set_len(&self, len: u64) -> VfsResult<()> {
+        if let Some(device) = self.device() {
+            return device.set_len(len);
+        }
         let file = self.inode.as_file()?;
         let old_len = file.length.load(AtomicOrdering::Acquire);
         self.fs.resize_usage(old_len, len)?;
@@ -658,6 +775,9 @@ impl FileNodeOps for MemoryNode {
     }
 
     fn operate_range(&self, offset: u64, len: u64, operation: FileRangeOperation) -> VfsResult<()> {
+        if let Some(device) = self.device() {
+            return device.operate_range(offset, len, operation);
+        }
         let end = offset.checked_add(len).ok_or(VfsError::InvalidInput)?;
         match operation {
             FileRangeOperation::Allocate(PreallocationMode::KeepSize) => {
@@ -675,17 +795,37 @@ impl FileNodeOps for MemoryNode {
             }
         }
     }
+
+    fn ioctl(&self, cmd: u32, arg: usize) -> VfsResult<usize> {
+        self.device().ok_or(VfsError::NotATty)?.ioctl(cmd, arg)
+    }
 }
 impl Pollable for MemoryNode {
     fn poll(&self) -> IoEvents {
-        IoEvents::IN | IoEvents::OUT
+        self.device()
+            .map_or(IoEvents::IN | IoEvents::OUT, |device| device.poll())
     }
 
     unsafe fn register_shared(
         &self,
-        _sink: &mut dyn axpoll::SharedRegistrationSink,
-        _events: IoEvents,
+        sink: &mut dyn axpoll::SharedRegistrationSink,
+        events: IoEvents,
     ) {
+        if let Some(device) = self.device() {
+            // SAFETY: The caller's registration contract is forwarded unchanged.
+            unsafe { device.register_shared(sink, events) };
+        }
+    }
+
+    unsafe fn register_exclusive(
+        &self,
+        sink: &mut dyn axpoll::ExclusiveRegistrationSink,
+        events: IoEvents,
+    ) {
+        if let Some(device) = self.device() {
+            // SAFETY: The caller's registration contract is forwarded unchanged.
+            unsafe { device.register_exclusive(sink, events) };
+        }
     }
 }
 
@@ -887,7 +1027,9 @@ impl DirNodeOps for MemoryNode {
                 {
                     return Err(VfsError::DirectoryNotEmpty);
                 }
-                (NodeContent::File(_), true) => return Err(VfsError::NotADirectory),
+                (NodeContent::File(_) | NodeContent::Device(_), true) => {
+                    return Err(VfsError::NotADirectory);
+                }
                 _ => {}
             }
             let entry = entries.remove(name).ok_or(VfsError::NotFound)?;
