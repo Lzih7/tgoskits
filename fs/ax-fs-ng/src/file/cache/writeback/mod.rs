@@ -191,9 +191,9 @@ impl CachedFileShared {
         self.backing()?.sync(data_only)
     }
 
-    #[cfg(all(feature = "ext4", feature = "vfs"))]
+    #[cfg(all(any(feature = "ext4", feature = "squashfs"), feature = "vfs"))]
     pub(super) fn retire_from_writeback_registry(self: &Arc<Self>) -> VfsResult<()> {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "ext4"))]
         self.notify_retirement_lock_attempt();
         let _writeback = self.writeback_lock.lock();
         {

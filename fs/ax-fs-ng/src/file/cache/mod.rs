@@ -1290,7 +1290,10 @@ impl CachedFile {
 }
 
 fn should_share_cached_file_by_inode(location: &Location) -> bool {
-    matches!(location.filesystem().name(), "ext4" | "tmpfs" | "ramfs")
+    matches!(
+        location.filesystem().name(),
+        "ext4" | "tmpfs" | "ramfs" | "squashfs"
+    )
 }
 
 fn filesystem_key(filesystem: &dyn FilesystemOps) -> usize {
@@ -1317,7 +1320,7 @@ fn publish_inode_cached_file(
 
 /// Retires the reclaim ownership after the last mount and open file leave.
 /// The filesystem serializes this operation against acquiring a new lease.
-#[cfg(feature = "ext4")]
+#[cfg(any(feature = "ext4", feature = "squashfs"))]
 pub(crate) fn retire_filesystem_cache(filesystem: &dyn FilesystemOps) -> VfsResult<()> {
     let key = filesystem_key(filesystem);
     let files: Vec<_> = CACHED_FILE_BY_INODE

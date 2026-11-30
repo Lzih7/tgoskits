@@ -9,14 +9,17 @@ use core::{any::Any, fmt};
 
 use axfs_ng_vfs::{
     DirEntry, DirEntrySink, DirNode, DirNodeOps, DirectoryCursor, FileNode, FileNodeOps,
-    Filesystem, FilesystemOps, Metadata, MetadataUpdate, NodeFlags, NodeOps, NodePermission,
-    NodeType, Reference, RenameOptions, StatFs, VfsError, VfsResult, WeakDirEntry, XattrOps,
-    XattrSetMode,
+    Filesystem, FilesystemMountLease, FilesystemOps, Metadata, MetadataUpdate, NodeFlags, NodeOps,
+    NodePermission, NodeType, Reference, RenameOptions, StatFs, VfsError, VfsResult, WeakDirEntry,
+    XattrOps, XattrSetMode,
 };
 use axpoll::{IoEvents, Pollable, SharedRegistrationSink};
 
 use self::image::{Image, Inode, InodeData};
-use crate::{file::FileBackend, os::sync::RawSpinLock};
+use crate::{
+    file::FileBackend,
+    os::sync::{Mutex, RawSpinLock},
+};
 
 const READ_ONLY: VfsError = VfsError::ReadOnlyFilesystem;
 
@@ -25,6 +28,7 @@ struct SquashFs {
     image: Image,
     root_inode: Inode,
     root: RawSpinLock<Option<WeakDirEntry>>,
+    mount_lease: Mutex<Weak<SquashFsMountLease>>,
     // Retain the loop binding across unmount while readers hold any inode.
     _lease: alloc::boxed::Box<dyn Send + Sync>,
 }
@@ -43,6 +47,7 @@ pub(super) fn open(
         image,
         root_inode,
         root: RawSpinLock::new(None),
+        mount_lease: Mutex::new(Weak::new()),
         _lease: alloc::boxed::Box::new(lease),
     })))
 }
@@ -50,6 +55,36 @@ pub(super) fn open(
 impl fmt::Debug for SquashFs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SquashFs").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+struct SquashFsMountLease(Arc<SquashFs>);
+
+impl FilesystemMountLease for SquashFsMountLease {}
+
+impl Drop for SquashFsMountLease {
+    fn drop(&mut self) {
+        let installed = self.0.mount_lease.lock();
+        if installed.strong_count() != 0 {
+            return;
+        }
+        // Page-cache records retain the inode, which owns the loop binding.
+        // Retire them only after the last mount and its open locations leave.
+        if let Err(error) = crate::file::retire_filesystem_cache(&*self.0) {
+            log::error!("failed to retire final SquashFS mount cache: {error:?}");
+        }
+        let root = self
+            .0
+            .root
+            .lock_irqsave()
+            .as_ref()
+            .and_then(WeakDirEntry::upgrade);
+        if let Some(root) = root {
+            root.as_dir()
+                .expect("SquashFS root directory")
+                .clear_cached_entries();
+        }
     }
 }
 
@@ -64,6 +99,18 @@ impl FilesystemOps for SquashFs {
 
     fn remount_read_write(&self) -> VfsResult<()> {
         Err(READ_ONLY)
+    }
+
+    fn mount_lease(&self) -> Option<Arc<dyn FilesystemMountLease>> {
+        let mut installed = self.mount_lease.lock();
+        if let Some(lease) = installed.upgrade() {
+            return Some(lease);
+        }
+        let lease = Arc::new(SquashFsMountLease(
+            self.self_ref.upgrade().expect("live SquashFS owner"),
+        ));
+        *installed = Arc::downgrade(&lease);
+        Some(lease)
     }
 
     fn root_dir(&self) -> DirEntry {
