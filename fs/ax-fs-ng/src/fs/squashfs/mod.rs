@@ -67,8 +67,12 @@ impl FilesystemOps for SquashFs {
     }
 
     fn root_dir(&self) -> DirEntry {
-        let mut cache = self.root.lock_irqsave();
-        if let Some(root) = cache.as_ref().and_then(WeakDirEntry::upgrade) {
+        if let Some(root) = self
+            .root
+            .lock_irqsave()
+            .as_ref()
+            .and_then(WeakDirEntry::upgrade)
+        {
             return root;
         }
         let fs = self.self_ref.upgrade().expect("live SquashFS owner");
@@ -83,6 +87,10 @@ impl FilesystemOps for SquashFs {
             },
             Reference::root(),
         );
+        let mut cache = self.root.lock_irqsave();
+        if let Some(published) = cache.as_ref().and_then(WeakDirEntry::upgrade) {
+            return published;
+        }
         *cache = Some(root.downgrade());
         root
     }

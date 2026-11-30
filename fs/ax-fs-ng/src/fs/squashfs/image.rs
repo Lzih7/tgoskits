@@ -71,6 +71,7 @@ pub(super) enum InodeData {
 pub(super) struct Position {
     block: u64,
     offset: usize,
+    end: u64,
 }
 
 pub(super) struct DirectoryEntry {
@@ -241,15 +242,26 @@ impl Image {
         Ok(output.into())
     }
 
-    fn metadata_block(&self, start: u64) -> VfsResult<MetadataBlock> {
+    fn metadata_block(&self, position: Position) -> VfsResult<MetadataBlock> {
+        let start = position.block;
         if let Some(block) = self.metadata_cache.lock().get(&start).cloned() {
-            return Ok(block);
+            return if block.1 <= position.end {
+                Ok(block)
+            } else {
+                Err(CORRUPT)
+            };
         }
         let mut header = [0; 2];
+        let data_offset = add(start, header.len() as u64)?;
+        if data_offset > position.end {
+            return Err(CORRUPT);
+        }
         self.read_exact(start, &mut header)?;
         let encoded = u32::from(le16(&header, 0));
-        let data_offset = add(start, 2)?;
         let next = add(data_offset, u64::from(encoded & 0x7fff))?;
+        if next > position.end {
+            return Err(CORRUPT);
+        }
         let data = self.block(data_offset, encoded, 1 << 15, META_SIZE)?;
         if data.is_empty() {
             return Err(CORRUPT);
@@ -260,7 +272,7 @@ impl Image {
 
     fn metadata(&self, position: &mut Position, mut out: &mut [u8]) -> VfsResult<()> {
         while !out.is_empty() {
-            let (block, next) = self.metadata_block(position.block)?;
+            let (block, next) = self.metadata_block(*position)?;
             let available = block.get(position.offset..).ok_or(CORRUPT)?;
             let count = available.len().min(out.len());
             let (head, tail) = out.split_at_mut(count);
@@ -268,24 +280,20 @@ impl Image {
             out = tail;
             position.offset += count;
             if position.offset == block.len() {
-                *position = Position {
-                    block: next,
-                    offset: 0,
-                };
+                position.block = next;
+                position.offset = 0;
             }
         }
         Ok(())
     }
 
-    fn entry_position(&self, base: u64, reference: u64) -> VfsResult<Position> {
+    fn entry_position(base: u64, end: u64, reference: u64) -> VfsResult<Position> {
         let offset = (reference & 0xffff) as usize;
-        if offset >= META_SIZE {
+        let block = add(base, reference >> 16)?;
+        if offset >= META_SIZE || block > end {
             return Err(CORRUPT);
         }
-        Ok(Position {
-            block: add(base, reference >> 16)?,
-            offset,
-        })
+        Ok(Position { block, offset, end })
     }
 
     fn read_table(&self, table: u64, index: u32, entry: &mut [u8]) -> VfsResult<()> {
@@ -300,6 +308,7 @@ impl Image {
             &mut Position {
                 block,
                 offset: (byte % META_SIZE as u64) as usize,
+                end: table,
             },
             entry,
         )
@@ -315,10 +324,7 @@ impl Image {
     }
 
     pub(super) fn inode(&self, reference: u64) -> VfsResult<Inode> {
-        let mut position = self.entry_position(self.inode_table, reference)?;
-        if position.block >= self.directory_table {
-            return Err(CORRUPT);
-        }
+        let mut position = Self::entry_position(self.inode_table, self.directory_table, reference)?;
         let mut common = [0; 16];
         self.metadata(&mut position, &mut common)?;
         let kind = le16(&common, 0);
@@ -449,15 +455,12 @@ impl Image {
             return Err(VfsError::NotADirectory);
         };
         let reference = u64::from(block) << 16 | u64::from(offset);
-        let mut position = self.entry_position(self.directory_table, reference)?;
+        let mut position = Self::entry_position(self.directory_table, self.id_table, reference)?;
         let mut remaining = inode.metadata.size.checked_sub(3).ok_or(CORRUPT)?;
         let mut header = [0; 12];
         let mut entry = [0; 8];
         while remaining > 0 {
             remaining = remaining.checked_sub(header.len() as u64).ok_or(CORRUPT)?;
-            if position.block >= self.id_table {
-                return Err(CORRUPT);
-            }
             self.metadata(&mut position, &mut header)?;
             let count = le32(&header, 0);
             if count >= 256 {
@@ -544,9 +547,9 @@ impl Image {
             size / block_size
         };
         let first = offset / block_size;
-        // Every list record takes four encoded bytes before metadata
-        // compression. Reject impossible scans even on a fabricated inode.
-        if file_blocks > self.bytes_used.saturating_mul(META_SIZE as u64) / 4 {
+        // A metadata block starts with a two-byte header and expands to
+        // at most META_SIZE bytes. Each file block needs a four-byte record.
+        if file_blocks > (list.end - list.block).saturating_mul(META_SIZE as u64 / 8) {
             return Err(CORRUPT);
         }
         let mut encoded = [0; 4];
@@ -637,7 +640,7 @@ impl Image {
         }
         let mut id = [0; 16];
         self.read_table(table.offsets, index, &mut id)?;
-        let mut position = self.entry_position(table.start, le64(&id, 0))?;
+        let mut position = Self::entry_position(table.start, table.offsets - 16, le64(&id, 0))?;
         let count = le32(&id, 8);
         if count > 1 << 16 {
             return Err(CORRUPT);
@@ -653,7 +656,7 @@ impl Image {
                 _ => b"",
             };
             let len = usize::from(le16(&header, 2));
-            if len == 0 || len > 255 || position.block >= table.offsets - 16 {
+            if len == 0 || prefix.len() + len > 255 {
                 return Err(CORRUPT);
             }
             let mut name = prefix.to_vec();
@@ -668,7 +671,8 @@ impl Image {
             let mut value = vec![0; len];
             self.metadata(&mut position, &mut value)?;
             if wants_value && kind & 0x100 != 0 {
-                let mut overflow = self.entry_position(table.start, le64(&value, 0))?;
+                let mut overflow =
+                    Self::entry_position(table.start, table.offsets - 16, le64(&value, 0))?;
                 self.metadata(&mut overflow, &mut header)?;
                 let len = le32(&header, 0) as usize;
                 if len > 1 << 16 {
