@@ -36,6 +36,8 @@ use alloc::{
 use axfs_ng_vfs::{Filesystem, NodeType, VfsError, VfsResult};
 use rdif_gpu::{BusIdentity, GpuIdentity};
 
+mod block;
+
 use crate::pseudofs::{
     DirMaker, DirMapping, NodeOpsMux, SimpleDir, SimpleDirOps, SimpleFile, SimpleFs,
 };
@@ -77,9 +79,11 @@ pub fn new_sysfs() -> Filesystem {
 
 fn builder(fs: Arc<SimpleFs>) -> DirMaker {
     let mut root = DirMapping::new();
+    let block = block::BlockTree::new(&fs);
+    root.add("block", block.whole_disks);
     root.add(
         "class",
-        SimpleDir::new_maker(fs.clone(), Arc::new(ClassDir { fs: fs.clone() })),
+        SimpleDir::new_maker(fs.clone(), Arc::new(ClassDir { fs: fs.clone(), block: block.class })),
     );
     root.add(
         "bus",
@@ -87,7 +91,7 @@ fn builder(fs: Arc<SimpleFs>) -> DirMaker {
     );
     root.add(
         "devices",
-        SimpleDir::new_maker(fs.clone(), Arc::new(DevicesDir { fs: fs.clone() })),
+        SimpleDir::new_maker(fs.clone(), Arc::new(DevicesDir { fs: fs.clone(), block: block.devices })),
     );
     // /sys/dev/{char,block}/<major>:<minor> — symlinks to the real
     // device dirs under /sys/devices/.  libudev's
@@ -96,7 +100,7 @@ fn builder(fs: Arc<SimpleFs>) -> DirMaker {
     // when verifying an fd and its udev device refer to the same node.
     root.add(
         "dev",
-        SimpleDir::new_maker(fs.clone(), Arc::new(DevDir { fs: fs.clone() })),
+        SimpleDir::new_maker(fs.clone(), Arc::new(DevDir { fs: fs.clone(), block: block.devnum })),
     );
     root.add("kernel", {
         let mut kernel = DirMapping::new();
@@ -125,6 +129,7 @@ fn builder(fs: Arc<SimpleFs>) -> DirMaker {
 /// `/sys/dev/` — `char/` and `block/` subdirs.
 struct DevDir {
     fs: Arc<SimpleFs>,
+    block: DirMaker,
 }
 
 impl SimpleDirOps for DevDir {
@@ -136,24 +141,9 @@ impl SimpleDirOps for DevDir {
         let fs = self.fs.clone();
         Ok(NodeOpsMux::Dir(match name {
             "char" => SimpleDir::new_maker(fs.clone(), Arc::new(DevCharDir { fs })),
-            // No block devices yet — present as empty rather than 404
-            // so libudev's "enumerate all block" doesn't bail.
-            "block" => SimpleDir::new_maker(fs.clone(), Arc::new(DevBlockDir)),
+            "block" => self.block.clone(),
             _ => return Err(VfsError::NotFound),
         }))
-    }
-}
-
-/// `/sys/dev/block/` — empty placeholder.
-struct DevBlockDir;
-
-impl SimpleDirOps for DevBlockDir {
-    fn child_names<'a>(&'a self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
-        Box::new(core::iter::empty())
-    }
-
-    fn lookup_child(&self, _name: &str) -> VfsResult<NodeOpsMux> {
-        Err(VfsError::NotFound)
     }
 }
 
@@ -217,17 +207,19 @@ impl SimpleDirOps for DevCharDir {
 
 struct ClassDir {
     fs: Arc<SimpleFs>,
+    block: DirMaker,
 }
 
 impl SimpleDirOps for ClassDir {
     fn child_names<'a>(&'a self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
-                let names: &'static [&'static str] = &["drm", "graphics", "input", "pwm"];
+                let names: &'static [&'static str] = &["block", "drm", "graphics", "input", "pwm"];
         Box::new(names.iter().copied().map(Cow::Borrowed))
     }
 
     fn lookup_child(&self, name: &str) -> VfsResult<NodeOpsMux> {
         let fs = self.fs.clone();
         Ok(NodeOpsMux::Dir(match name {
+            "block" => self.block.clone(),
             "drm" => {
                 let names = if gpu_present() { &["card0", "renderD128"][..] } else { &[] };
                 SimpleDir::new_maker(fs.clone(), Arc::new(ClassSubsystemDir::new(fs, "drm", names)))
@@ -689,6 +681,7 @@ impl SimpleDirOps for EventSourceFormatDir {
 
 struct DevicesDir {
     fs: Arc<SimpleFs>,
+    block: DirMaker,
 }
 
 impl SimpleDirOps for DevicesDir {
@@ -710,7 +703,7 @@ impl SimpleDirOps for DevicesDir {
         Ok(NodeOpsMux::Dir(match name {
             "platform" => SimpleDir::new_maker(fs.clone(), Arc::new(PlatformBusDir { fs })),
             "system" => SimpleDir::new_maker(fs.clone(), Arc::new(SystemDir { fs })),
-            "virtual" => SimpleDir::new_maker(fs.clone(), Arc::new(VirtualDir { fs })),
+            "virtual" => SimpleDir::new_maker(fs.clone(), Arc::new(VirtualDir { fs, block: self.block.clone() })),
             #[cfg(target_arch = "aarch64")]
             ARMV8_PMUV3_DEVICE => SimpleDir::new_maker(fs.clone(), Arc::new(PmuDeviceDir { fs })),
             _ => return Err(VfsError::NotFound),
@@ -907,16 +900,18 @@ fn cpu_range_string() -> String {
 /// "virtual" (non-bus) devices.
 struct VirtualDir {
     fs: Arc<SimpleFs>,
+    block: DirMaker,
 }
 
 impl SimpleDirOps for VirtualDir {
     fn child_names<'a>(&'a self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
-        Box::new(["drm", "graphics", "input"].into_iter().map(Cow::Borrowed))
+        Box::new(["block", "drm", "graphics", "input"].into_iter().map(Cow::Borrowed))
     }
 
     fn lookup_child(&self, name: &str) -> VfsResult<NodeOpsMux> {
         let fs = self.fs.clone();
         Ok(NodeOpsMux::Dir(match name {
+            "block" => self.block.clone(),
             "drm" => {
                 let entries = if gpu_present() {
                     &[
