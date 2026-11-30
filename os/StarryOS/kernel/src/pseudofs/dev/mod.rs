@@ -60,7 +60,7 @@ use core::{
 
 #[cfg(feature = "sg2002")]
 use ax_lazyinit::OnceLock;
-use axfs_ng_vfs::{DeviceId, Filesystem, NodeFlags, NodeType, VfsError, VfsResult};
+use axfs_ng_vfs::{DeviceId, Filesystem, MetadataUpdate, NodeFlags, NodeOps, NodePermission, NodeType, VfsError, VfsResult};
 
 use crate::sync::Mutex;
 
@@ -822,19 +822,24 @@ fn builder(fs: Arc<SimpleFs>, root_mount_device: u64) -> DirMaker {
     }
     root.add("dri", SimpleDir::new_maker(fs.clone(), Arc::new(dri_dir)));
 
-    // Loop devices (major 7, minor = device index)
-    for i in 0..16 {
-        let dev_id = DeviceId::new(7, i);
+    let loop_control = r#loop::LoopControl::new();
+    for (index, id, device) in loop_control.devices() {
         root.add(
-            format!("loop{i}"),
-            Device::new(
-                fs.clone(),
-                NodeType::BlockDevice,
-                dev_id,
-                Arc::new(r#loop::LoopDevice::new(i, dev_id)),
-            ),
+            format!("loop{index}"),
+            Device::new(fs.clone(), NodeType::BlockDevice, id, device),
         );
     }
+    let control = Device::new(
+        fs.clone(),
+        NodeType::CharacterDevice,
+        DeviceId::new(10, 237),
+        loop_control,
+    );
+    control.update_metadata(MetadataUpdate {
+        mode: Some(NodePermission::from_bits_truncate(0o600)),
+        ..Default::default()
+    }).expect("loop control metadata");
+    root.add("loop-control", control);
 
     // Input devices
     root.add(
