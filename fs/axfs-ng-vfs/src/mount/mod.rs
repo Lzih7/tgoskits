@@ -23,6 +23,7 @@ use crate::{
     MetadataUpdate, NodeFlags, NodeOps, NodePermission, NodeType, OpenOptions, RawSpinLock,
     RawSpinLockGuard, Reference, ReferenceKey, RenameOptions, TypeMap, VfsError, VfsResult,
     WeakDirEntry, XattrSetMode,
+    fs::MountedCacheLease,
     path::{DOT, DOTDOT, PathBuf, verify_entry_name},
 };
 
@@ -316,6 +317,7 @@ pub struct Mountpoint {
     /// Resource ownership tied to the active mount rather than the cached
     /// lifetime of this mountpoint object.
     lifetime_guard: RawSpinLock<Option<Arc<dyn Any + Send + Sync>>>,
+    _cache_lease: Option<MountedCacheLease>,
     // Declared last: dentries retire before the filesystem drains its caches.
     _filesystem_lease: Option<Arc<dyn FilesystemMountLease>>,
 }
@@ -358,6 +360,11 @@ impl Mountpoint {
         filesystem_state: Arc<FilesystemMountState>,
     ) -> Arc<Self> {
         let filesystem_lease = root.filesystem().mount_lease();
+        // Filesystems with their own mount lease retire caches according to
+        // their writeback policy. The VFS owns retirement for other backends.
+        let cache_lease = filesystem_lease
+            .is_none()
+            .then(|| filesystem_state.retain_cache(&root));
         Arc::new(Self {
             root,
             location: RawSpinLock::new(location_in_parent),
@@ -376,6 +383,7 @@ impl Mountpoint {
             slaves: RawSpinLock::default(),
             masters: RawSpinLock::default(),
             lifetime_guard: RawSpinLock::new(None),
+            _cache_lease: cache_lease,
             _filesystem_lease: filesystem_lease,
         })
     }
@@ -1374,15 +1382,8 @@ impl Location {
         }
         self.filesystem().flush()?;
         self.mountpoint.commit_normal_after_flush(plan)?;
-        self.finish_unmount();
-        Ok(())
-    }
-
-    fn finish_unmount(&self) {
         self.mountpoint.clear_expired();
-        if let Ok(directory) = self.entry.as_dir() {
-            directory.clear_cached_entries();
-        }
+        Ok(())
     }
 
     pub fn detach_mount(&self) -> VfsResult<()> {
@@ -1912,6 +1913,41 @@ mod tests {
             "/complete-target"
         );
         assert_eq!(symlink_create_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn unmounting_bind_alias_preserves_nested_mount_lookup() {
+        let root = Mountpoint::new_root(&mock_filesystem());
+        let root_location = root.root_location();
+        let parent = make_child_dir_entry(Some(root_location.entry().clone()), "parent");
+        let anchor = make_child_dir_entry(Some(parent.clone()), "anchor");
+        root_location
+            .entry()
+            .as_dir()
+            .unwrap()
+            .insert_cache("parent".into(), parent.clone());
+        parent
+            .as_dir()
+            .unwrap()
+            .insert_cache("anchor".into(), anchor.clone());
+        let nested = Location::new(root.clone(), anchor)
+            .mount(&mock_filesystem())
+            .unwrap();
+        let alias = make_child_dir_entry(Some(root_location.entry().clone()), "alias");
+        let bound = Location::new(root, alias)
+            .bind_mount(&root_location, false)
+            .unwrap();
+
+        bound.root_location().unmount().unwrap();
+        drop(bound);
+
+        let reached = root_location
+            .lookup_no_follow("parent")
+            .unwrap()
+            .lookup_no_follow("anchor")
+            .unwrap();
+        assert!(reached.ptr_eq(&nested.root_location()));
+        reached.unmount().unwrap();
     }
 
     #[test]

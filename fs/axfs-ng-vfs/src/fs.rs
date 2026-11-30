@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use inherit_methods_macro::inherit_methods;
 
-use crate::{CachedWriteAdmission, DirEntry, VfsResult};
+use crate::{CachedWriteAdmission, DirEntry, RawSpinLock, VfsResult};
 
 pub struct StatFs {
     pub fs_type: u32,
@@ -87,7 +87,17 @@ static NEXT_FILESYSTEM_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct FilesystemMountState {
     pub(crate) id: FilesystemId,
     readonly: AtomicBool,
+    cache: RawSpinLock<MountedCache>,
 }
+
+#[derive(Debug, Default)]
+struct MountedCache {
+    mounts: usize,
+    root: Option<DirEntry>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MountedCacheLease(Arc<FilesystemMountState>);
 
 impl FilesystemMountState {
     pub(crate) fn new(readonly: bool) -> Self {
@@ -97,7 +107,17 @@ impl FilesystemMountState {
         Self {
             id: FilesystemId(id),
             readonly: AtomicBool::new(readonly),
+            cache: RawSpinLock::default(),
         }
+    }
+
+    pub(crate) fn retain_cache(self: &Arc<Self>, root: &DirEntry) -> MountedCacheLease {
+        let mut cache = self.cache.lock();
+        if cache.mounts == 0 {
+            cache.root = Some(root.clone());
+        }
+        cache.mounts += 1;
+        MountedCacheLease(self.clone())
     }
 
     pub(crate) fn is_readonly(&self) -> bool {
@@ -106,6 +126,28 @@ impl FilesystemMountState {
 
     pub(crate) fn set_readonly(&self, readonly: bool) {
         self.readonly.store(readonly, Ordering::Release);
+    }
+}
+
+impl Drop for MountedCacheLease {
+    fn drop(&mut self) {
+        let (root, children) = {
+            let mut cache = self.0.cache.lock();
+            cache.mounts -= 1;
+            if cache.mounts != 0 {
+                return;
+            }
+            // Detach the old cache before a new mount can acquire this root.
+            let root = cache.root.take().expect("mounted cache has a root");
+            let children = root.as_dir().ok().map(|dir| dir.take_cached_entries());
+            (root, children)
+        };
+        for child in children.into_iter().flatten() {
+            if let Ok(directory) = child.as_dir() {
+                directory.clear_cached_entries();
+            }
+        }
+        drop(root);
     }
 }
 
