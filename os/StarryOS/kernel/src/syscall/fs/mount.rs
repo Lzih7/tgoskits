@@ -762,6 +762,13 @@ pub fn sys_mount(
             }
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
         }
+        #[cfg(feature = "fat")]
+        "vfat" => {
+            if !data.is_null() && !vm_load_string(current, data.cast())?.is_empty() {
+                return Err(StarryError::InvalidInput);
+            }
+            mount_vfat(&source, &target, flags)?;
+        }
         #[cfg(feature = "ext4")]
         "ext4" => {
             mount_ext4(&source, &target, flags)?;
@@ -865,6 +872,40 @@ fn mount_ext4(source: &str, target: &str, flags: i32) -> StarryResult<()> {
     })?;
     let mount = target_location.mount_with_source(&fs, source)?;
     mount.set_readonly(readonly || fs.is_readonly());
+    mount.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
+    Ok(())
+}
+
+#[cfg(feature = "fat")]
+fn mount_vfat(source: &str, target: &str, flags: i32) -> StarryResult<()> {
+    use axfs_ng_vfs::NodeType;
+
+    use crate::pseudofs::{Device, dev::PhysicalBlock};
+
+    let (source_location, target_location) = {
+        let context = ax_fs_ng::vfs::current_fs_context();
+        let context = context.lock();
+        (context.resolve(source)?, context.resolve(target)?)
+    };
+    if source_location.metadata()?.node_type != NodeType::BlockDevice {
+        return Err(Errno::ENOTBLK.into());
+    }
+    let device = source_location.entry().downcast::<Device>()?;
+    let physical = device
+        .inner()
+        .as_any()
+        .downcast_ref::<PhysicalBlock>()
+        .ok_or(StarryError::NoSuchDevice)?;
+    let readonly = flags & MS_RDONLY != 0;
+    if !readonly && physical.0.handle.device_info().read_only {
+        return Err(StarryError::PermissionDenied);
+    }
+    let fs = ax_fs_ng::vfs::new_vfat_from_handle(
+        physical.0.handle.clone(),
+        &physical.0.descriptor,
+        readonly,
+    )?;
+    let mount = target_location.mount_with_device_source(&fs, physical.0.device.0, source)?;
     mount.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
     Ok(())
 }

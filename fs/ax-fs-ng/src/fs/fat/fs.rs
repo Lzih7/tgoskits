@@ -55,8 +55,12 @@ impl FatFilesystem {
         let disk = SeekableDisk::new(dev, region);
         let disk_flusher = disk.flusher();
         let inner = FatFilesystemInner {
-            inner: ff::FileSystem::new(disk, fatfs::FsOptions::new())
-                .expect("failed to initialize FAT filesystem"),
+            inner: ff::FileSystem::new(disk, fatfs::FsOptions::new()).map_err(
+                |error| match error {
+                    fatfs::Error::CorruptedFileSystem => axfs_ng_vfs::VfsError::InvalidInput,
+                    error => into_vfs_err(error),
+                },
+            )?,
             inode_allocator: Slab::new(),
             _pinned: PhantomPinned,
         };
@@ -143,7 +147,7 @@ impl FilesystemOps for FatFilesystem {
         let fs = self.inner.lock();
         let stats = fs.inner.stats().map_err(into_vfs_err)?;
         Ok(StatFs {
-            fs_type: 0x65735546, // fuse
+            fs_type: 0x4d44, // Linux MSDOS_SUPER_MAGIC
             block_size: stats.cluster_size() as _,
             blocks: stats.total_clusters() as _,
             blocks_free: stats.free_clusters() as _,

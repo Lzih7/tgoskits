@@ -20,6 +20,7 @@ use crate::block_error_to_vfs_error;
 struct NativeFilesystem {
     device: alloc::sync::Weak<DeviceRef>,
     region: BlockRegion,
+    kind: FilesystemKind,
     filesystem: axfs_ng_vfs::WeakFilesystem,
 }
 
@@ -46,6 +47,16 @@ pub fn new_from_handle(
     readonly: bool,
 ) -> VfsResult<Filesystem> {
     new_from_handle_with_kind_readonly(dev, descriptor, FilesystemKind::Ext4, readonly)
+}
+
+/// Opens a native FAT volume using the validated layout and physical lease.
+#[cfg(all(feature = "vfs", feature = "fat"))]
+pub fn new_vfat_from_handle(
+    dev: Arc<DeviceRef>,
+    descriptor: &ax_block::VolumeDescriptor,
+    readonly: bool,
+) -> VfsResult<Filesystem> {
+    new_from_handle_with_kind_readonly(dev, descriptor, FilesystemKind::Fat, readonly)
 }
 
 /// Creates an ext4 filesystem using on-demand file I/O.
@@ -91,14 +102,16 @@ pub(crate) fn new_from_handle_with_kind_readonly(
         registry
             .iter()
             .find(|entry| entry.region == region && entry.device.ptr_eq(&device))
-            .map(|entry| entry.filesystem.clone())
+            .map(|entry| (entry.kind, entry.filesystem.clone()))
     };
     // A failed upgrade can release a partially retained backend; its final
     // destructor must also run after releasing the registry lock.
-    if let Some(filesystem) = mounted.and_then(|mounted| mounted.upgrade()) {
+    if let Some((mounted_kind, filesystem)) =
+        mounted.and_then(|(kind, weak)| weak.upgrade().map(|filesystem| (kind, filesystem)))
+    {
         // Remount updates this shared superblock state. A construction-time
         // snapshot would accept or reject later mounts using stale policy.
-        if filesystem.is_readonly() != readonly {
+        if mounted_kind != kind || filesystem.is_readonly() != readonly {
             return Err(axfs_ng_vfs::VfsError::ResourceBusy);
         }
         return Ok(filesystem);
@@ -140,6 +153,7 @@ pub(crate) fn new_from_handle_with_kind_readonly(
     registry.push(NativeFilesystem {
         device,
         region,
+        kind,
         filesystem: filesystem.downgrade(),
     });
     Ok(filesystem)
@@ -201,6 +215,7 @@ pub(crate) fn new_from_prepared_ext4(
     registry.push(NativeFilesystem {
         device: Arc::downgrade(&dev),
         region,
+        kind: FilesystemKind::Ext4,
         filesystem: filesystem.downgrade(),
     });
     Ok(filesystem)
