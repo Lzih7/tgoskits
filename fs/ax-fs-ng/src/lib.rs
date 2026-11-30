@@ -55,6 +55,8 @@ pub mod vfs {
     /// Create a filesystem from a native block runtime handle.
     #[cfg(any(feature = "ext4", feature = "fat"))]
     pub use crate::fs::new_from_handle as new_filesystem_from_handle;
+    #[cfg(feature = "squashfs")]
+    pub use crate::fs::new_squashfs_image;
     pub use crate::highlevel::*;
 }
 

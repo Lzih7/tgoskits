@@ -33,6 +33,18 @@ static NATIVE_FILESYSTEMS: crate::os::sync::Mutex<alloc::vec::Vec<NativeFilesyst
 mod ext4;
 #[cfg(feature = "fat")]
 mod fat;
+#[cfg(feature = "squashfs")]
+mod squashfs;
+
+/// Opens a read-only SquashFS image and retains the backing device lease until
+/// the last filesystem reference is released.
+#[cfg(feature = "squashfs")]
+pub fn new_squashfs_image(
+    backend: crate::file::FileBackend,
+    lease: impl Send + Sync + 'static,
+) -> VfsResult<Filesystem> {
+    squashfs::open(backend, lease)
+}
 
 /// Opens a physical ext4 volume described by a current layout observation.
 ///

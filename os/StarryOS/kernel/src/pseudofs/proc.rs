@@ -2131,7 +2131,7 @@ fn builder(fs: Arc<SimpleFs>, view: PidView) -> DirMaker {
     root.add(
         "filesystems",
         SimpleFile::new_regular(fs.clone(), || {
-            Ok("nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text4\n")
+            Ok("nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\n\text4\n\tsquashfs\n")
         }),
     );
     root.add("stat", SimpleFile::new_regular(fs.clone(), render_stat));

@@ -762,6 +762,9 @@ pub fn sys_mount(
             }
             mp.set_mount_flags((flags & MOUNT_OPTION_FLAGS) as u32);
         }
+        "squashfs" => {
+            mount_squashfs(&source, &target, flags)?;
+        }
         #[cfg(feature = "ext4")]
         "ext4" => {
             mount_ext4(&source, &target, flags)?;
@@ -800,14 +803,45 @@ fn mount_source(source: &str) -> &str {
     if source.is_empty() { "none" } else { source }
 }
 
-#[cfg(feature = "ext4")]
 struct LoopMountLease(Arc<dyn crate::pseudofs::DeviceOps>);
 
-#[cfg(feature = "ext4")]
 impl Drop for LoopMountLease {
     fn drop(&mut self) {
         self.0.close(false);
     }
+}
+
+fn mount_squashfs(source: &str, target: &str, flags: i32) -> StarryResult<()> {
+    use ax_fs_ng::vfs::{FileBackend, new_squashfs_image};
+    use axfs_ng_vfs::NodeType;
+
+    use crate::pseudofs::{dev::r#loop::LoopDevice, Device};
+
+    let (source_location, target_location) = {
+        let context = ax_fs_ng::vfs::current_fs_context();
+        let context = context.lock();
+        (context.resolve(source)?, context.resolve(target)?)
+    };
+    let metadata = source_location.metadata()?;
+    if metadata.node_type != NodeType::BlockDevice {
+        return Err(Errno::ENOTBLK.into());
+    }
+    let device = source_location.entry().downcast::<Device>()?;
+    let loop_device = device
+        .inner()
+        .as_any()
+        .downcast_ref::<LoopDevice>()
+        .ok_or(StarryError::NoSuchDevice)?;
+    // Lease the loop binding before the first read. The filesystem deduplicates
+    // mounts of the same binding and owns that lease through a lazy detach.
+    device.inner().open(false)?;
+    let lease = LoopMountLease(device.inner().clone());
+    let fs = loop_device.mounted_filesystem("squashfs", true, || {
+        new_squashfs_image(FileBackend::Direct(source_location), lease)
+    })?;
+    let mount = target_location.mount_with_device_source(&fs, metadata.rdev.0, source)?;
+    mount.set_mount_flags(((flags | MS_RDONLY) & MOUNT_OPTION_FLAGS) as u32);
+    Ok(())
 }
 
 #[cfg(feature = "ext4")]
@@ -860,7 +894,7 @@ fn mount_ext4(source: &str, target: &str, flags: i32) -> StarryResult<()> {
     }
     // The filesystem owns the lease, including across lazy detach and open files.
     // No filesystem-context lock is held during superblock or backing-file I/O.
-    let fs = loop_device.mounted_filesystem(readonly, || {
+    let fs = loop_device.mounted_filesystem("ext4", readonly, || {
         new_filesystem_from_file(FileBackend::Direct(source_location), readonly, lease)
     })?;
     let mount = target_location.mount_with_source(&fs, source)?;
