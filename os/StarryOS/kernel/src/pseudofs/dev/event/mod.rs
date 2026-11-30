@@ -20,7 +20,7 @@ pub fn input_device_count() -> u32 {
 
 use ax_input::{ErasedInputDevice, EventType, InputDevice, InputError};
 use ax_lazyinit::OnceLock;
-use ax_runtime::hal::{irq::IrqId, time::wall_time};
+use ax_runtime::hal::irq::IrqId;
 use ax_std::os::arceos::{
     task as scheduler,
     task::sync::{
@@ -45,8 +45,8 @@ const READ_AHEAD_CAP: usize = 256;
 
 mod client;
 mod ioctl;
-use client::EventClient;
 pub(crate) use client::open_event_file;
+use client::{EventClient, EventTimes};
 
 const IRQ_SERVICE_STOPPED: u8 = 0;
 const IRQ_SERVICE_STARTING: u8 = 1;
@@ -84,7 +84,7 @@ impl Inner {
                     {
                         self.key_state.set(event.code as usize, event.value != 0);
                     }
-                    let time = wall_time();
+                    let time = EventTimes::capture();
                     for client in recipients {
                         client.enqueue(time, event);
                     }
