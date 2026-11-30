@@ -1123,12 +1123,14 @@ impl SimpleDirOps for DeviceAttributesDir {
                     let mut buf = format!(
                         "MAJOR={major}\nMINOR={minor}\nDEVNAME={devname}\nSUBSYSTEM={subsystem}\n"
                     );
-                    // DRM devices need DRIVER= so Mesa's loader_get_driver_for_fd()
-                    // can match the device to a DRI driver for GBM.
-                    if subsystem == "drm" && let Some(identity) = gpu_identity() {
-                        buf.push_str("DRIVER=");
-                        buf.push_str(&identity.driver_name);
-                        buf.push('\n');
+                    if subsystem == "drm" {
+                        buf.push_str("DEVTYPE=drm_minor\n");
+                        // Mesa's loader matches DRIVER to a DRI driver for GBM.
+                        if let Some(identity) = gpu_identity() {
+                            buf.push_str("DRIVER=");
+                            buf.push_str(&identity.driver_name);
+                            buf.push('\n');
+                        }
                     }
                     if subsystem == "input" && devname.starts_with("input/event") {
                         for tag in EVDEV_TAGS {
