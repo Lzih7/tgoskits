@@ -145,7 +145,13 @@ fn send_impl(
     }
 
     if let Ok(netlink) = NetlinkSocket::from_fd(fd) {
-        let sent = netlink.write(&mut src)?;
+        let sent = if addr.is_null() {
+            netlink.write(&mut src)?
+        } else {
+            let destination =
+                super::addr::read_netlink_addr(current, UserConstPtr::from(addr), addrlen)?;
+            netlink.send_to(&mut src, destination)?
+        };
         return Ok(sent as isize);
     }
 
@@ -283,10 +289,22 @@ fn recv_impl(
             } else {
                 None
             };
-            let credentials = netlink.passcred().then_some(ucred {
-                pid: 0,
-                uid: 0,
-                gid: 0,
+            let credentials = netlink.passcred().then(|| {
+                received.credentials.map_or(
+                    ucred {
+                        pid: 0,
+                        uid: 0,
+                        gid: 0,
+                    },
+                    |credentials| {
+                        let credentials = Socket::project_unix_credentials(&credentials);
+                        ucred {
+                            pid: credentials.pid as _,
+                            uid: credentials.uid,
+                            gid: credentials.gid,
+                        }
+                    },
+                )
             });
             match (cmsg_builder.take(), credentials) {
                 (Some(mut builder), credentials) => {
