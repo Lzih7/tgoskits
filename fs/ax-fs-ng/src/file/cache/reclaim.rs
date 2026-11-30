@@ -39,7 +39,7 @@ impl CachedFileRegistry {
         }
     }
 
-    #[cfg(feature = "ext4")]
+    #[cfg(any(feature = "ext4", feature = "squashfs"))]
     fn release(&self, file: &Arc<CachedFileShared>) {
         let removed = {
             let mut registry = self.files.write();
@@ -215,7 +215,7 @@ pub(super) fn snapshot_cached_files() -> AllocVec<Arc<CachedFileShared>> {
 ///
 /// The removed `Arc` is dropped only after releasing the registry spin lock:
 /// destroying a cached file can take its sleepable page-cache lock.
-#[cfg(feature = "ext4")]
+#[cfg(any(feature = "ext4", feature = "squashfs"))]
 pub(super) fn release_cached_file(file: &Arc<CachedFileShared>) {
     GLOBAL_CACHED_FILES.release(file);
 }

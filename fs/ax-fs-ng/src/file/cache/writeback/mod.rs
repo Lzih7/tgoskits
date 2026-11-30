@@ -1,6 +1,6 @@
 //! File-scoped writeback rounds with lock-external owned I/O batches.
 
-#[cfg(all(feature = "ext4", feature = "vfs"))]
+#[cfg(all(any(feature = "ext4", feature = "squashfs"), feature = "vfs"))]
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
