@@ -586,6 +586,7 @@ fn validate_console_specials(
                 X86SerialRegisters::Mmio {
                     base: expected_base,
                     size: expected_size,
+                    ..
                 },
             ) => (*base, *size) == (u64::from(expected_base), u64::from(expected_size)),
             _ => false,
@@ -767,6 +768,7 @@ pub(super) fn test_plan(cpu_count: u8) -> X86FirmwarePlan {
                     base: 0x3f8,
                     size: 8,
                 },
+                spcr_gas_layout: Some((8, 1)),
                 irq: 4,
                 clock_hz: 1_843_200,
             }],

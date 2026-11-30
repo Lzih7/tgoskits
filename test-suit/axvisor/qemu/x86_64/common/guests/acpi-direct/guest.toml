@@ -13,7 +13,7 @@ ramdisk_path = "${workspace}/tmp/axbuild/axvisor/qemu-x86-functional/initramfs-x
 ramdisk_load_addr = 0x0800_0000
 enable_bios = false
 boot_protocol = "direct"
-cmdline = "console=ttyS0 rdinit=/init devtmpfs.mount=1 loglevel=7 nox2apic no_timer_check initcall_blacklist=ahci_pci_driver_init axvisor.acpi_case=direct"
+cmdline = "earlycon console=ttyS0 rdinit=/init devtmpfs.mount=1 loglevel=7 nox2apic no_timer_check initcall_blacklist=ahci_pci_driver_init axvisor.acpi_case=direct"
 memory_regions = [
   [0x0000_0000, 0x2000_0000, 0x7, 0],
 ]
@@ -21,3 +21,12 @@ memory_regions = [
 [devices]
 passthrough = []
 disabled = []
+
+# SPCR earlycon and the PNP runtime driver must use the same MMIO layout.
+[[devices.virtual]]
+id = "console0"
+model = "uart16550-mmio"
+register_shift = 2
+register_width = 4
+clock_hz = 3_686_400
+backend = { type = "host-console" }

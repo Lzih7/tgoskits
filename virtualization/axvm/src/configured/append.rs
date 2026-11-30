@@ -395,6 +395,76 @@ mod tests {
     }
 
     #[test]
+    fn serial_graph_validates_final_16550_configuration() {
+        use crate::machine::{GuestSerialModel, GuestSerialProfile, GuestSerialTransport};
+
+        for (inherited_width, requested_width, inherited_clock, requested_clock) in [
+            (axdevice_base::AccessWidth::Byte, Some(1), 1_843_200, None),
+            (axdevice_base::AccessWidth::Byte, Some(2), 1_843_200, None),
+            (axdevice_base::AccessWidth::Byte, Some(4), 1_843_200, None),
+            (axdevice_base::AccessWidth::Byte, Some(8), 1_843_200, None),
+            (axdevice_base::AccessWidth::Qword, None, 1_843_200, None),
+            (axdevice_base::AccessWidth::Qword, Some(4), 1_843_200, None),
+            (axdevice_base::AccessWidth::Byte, None, 1_843_200, Some(0)),
+            (axdevice_base::AccessWidth::Byte, None, 0, None),
+            (axdevice_base::AccessWidth::Byte, None, 0, Some(3_686_400)),
+        ] {
+            let mut config = AxVMConfig::new(AxVMConfigParams {
+                phys_cpu_ls: PhysCpuList::new(1, None, None),
+                virtual_device_catalog: registered_catalog(),
+                virtual_device_requests: vec![VirtualDeviceRequest {
+                    id: "console0".into(),
+                    model: "uart16550-mmio".into(),
+                    options: [
+                        ("register_width", requested_width),
+                        ("clock_hz", requested_clock),
+                    ]
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        value.map(|value| (name.into(), toml::Value::Integer(value)))
+                    })
+                    .collect(),
+                }],
+                ..Default::default()
+            });
+            config
+                .replace_machine_serial(
+                    GuestSerialProfile {
+                        model: GuestSerialModel::Uart16550,
+                        transport: GuestSerialTransport::Mmio {
+                            base: 0x1000_0000,
+                            length: 0x100,
+                            register_shift: 3,
+                            register_width: inherited_width,
+                        },
+                        irq: 4,
+                        clock_hz: inherited_clock,
+                    },
+                    None,
+                )
+                .unwrap();
+            let controller = DeviceNodeId::new("controller").unwrap();
+            let result = append_configured_devices(
+                &config,
+                &mut Vec::new(),
+                &controller,
+                InterruptControllerId::new(0),
+                None,
+            );
+            let width = requested_width.unwrap_or(inherited_width.size() as i64);
+            if width == 8 {
+                assert!(matches!(result, Err(AxVmError::InvalidConfig { detail })
+                        if detail.contains("16550 register_width must be one of 1, 2 or 4 bytes")));
+            } else if requested_clock.unwrap_or(i64::from(inherited_clock)) == 0 {
+                assert!(matches!(result, Err(AxVmError::InvalidConfig { detail })
+                        if detail.contains("16550 MMIO clock_hz must be non-zero")));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn host_selected_console_keeps_identity_and_irq_until_address_is_overridden() {
         use crate::machine::{
             GuestSerialFdtIdentity, GuestSerialModel, GuestSerialProfile, GuestSerialTransport,

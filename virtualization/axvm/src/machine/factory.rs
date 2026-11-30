@@ -153,6 +153,24 @@ fn configured_profile(
                     }
                 })?;
         }
+        // Guest 8250 drivers support byte, word, and dword MMIO accesses.
+        // Validate the final width, including layouts inherited from firmware.
+        if profile.model == GuestSerialModel::Uart16550 && *register_width == AccessWidth::Qword {
+            return Err(ConfiguredDeviceError::InvalidOptions {
+                device: request.id.clone(),
+                model: request.model.clone(),
+                detail: "16550 register_width must be one of 1, 2 or 4 bytes".into(),
+            });
+        }
+        // A zero clock-frequency property overrides Linux's PnP default and
+        // prevents the guest's 8250 driver from registering this MMIO UART.
+        if profile.model == GuestSerialModel::Uart16550 && profile.clock_hz == 0 {
+            return Err(ConfiguredDeviceError::InvalidOptions {
+                device: request.id.clone(),
+                model: request.model.clone(),
+                detail: "16550 MMIO clock_hz must be non-zero".into(),
+            });
+        }
     }
     Ok(profile)
 }

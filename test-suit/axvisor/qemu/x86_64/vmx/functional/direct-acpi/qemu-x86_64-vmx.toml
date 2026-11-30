@@ -47,9 +47,15 @@ timeout = 120
 [[shell_check_steps]]
 shell_prefix = "axvisor:/$"
 shell_cmd = "vm console 1"
-success_regex = [
-    "(?m)^AXVISOR_X86_DIRECT_ACPI_PASSED\\s*$",
-]
+success_regex = ['bootconsole \[uart0\] enabled']
+
+[[shell_check_steps]]
+success_regex = ["(?m)^AXVISOR_X86_DIRECT_ACPI_PASSED\\s*$"]
+
+[[shell_check_steps]]
+shell_prefix = "~ #"
+shell_cmd = "printf 'AXVISOR_UART_RUNTIME_%s\\n' $((6 * 7))"
+success_regex = ["(?m)^AXVISOR_UART_RUNTIME_42\\s*$"]
 
 [[shell_check_steps]]
 shell_prefix = "~ #"
