@@ -219,11 +219,12 @@ impl Image {
                 output
             }
             Compression::Xz => {
-                // All Linux SquashFS XZ dictionaries are bounded by the image's
-                // data block size, including filters used for metadata blocks.
+                // Metadata expands to 8 KiB regardless of the image's data
+                // block size. Linux uses the larger size for the default XZ
+                // dictionary, while the output limit is specific to this block.
                 let mut decoder = xz4rust::XzDecoder::in_heap_with_alloc_dict_size(
                     4096,
-                    self.block_size as usize,
+                    (self.block_size as usize).max(META_SIZE),
                 );
                 let mut out = vec![0; max + 1];
                 let mut consumed = 0;
